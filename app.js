@@ -1,7 +1,7 @@
 'use strict';
 /* Campo SPDA — app offline de coleta de dados para laudos SPDA (Elétrica Ponte) */
 
-const APP_VERSAO = '1.0.0';
+const APP_VERSAO = '1.1.0';
 
 const CONFIG_PADRAO = {
   empresa: { nome: 'Elétrica Ponte Ltda', cnpj: '07.289.113/0001-06' },
@@ -175,16 +175,113 @@ async function comprimirFoto(file) {
   const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.85));
   return { blob: blob || file, w, h };
 }
-function abrirCamera() {
+function escolherArquivo(comCaptura) {
   return new Promise(res => {
     const inp = document.createElement('input');
     inp.type = 'file';
     inp.accept = 'image/*';
-    inp.setAttribute('capture', 'environment');
+    if (comCaptura) inp.setAttribute('capture', 'environment');
     inp.onchange = () => res(inp.files[0] || null);
     inp.click();
   });
 }
+
+/* Câmera dentro do app: abre sempre a traseira e lembra a última câmera escolhida */
+const cam = { stream: null, cameras: [], idx: -1 };
+function pararCamera() {
+  if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
+  cam.stream = null;
+}
+async function ligarCamera(deviceId) {
+  pararCamera();
+  const base = { width: { ideal: 1920 }, height: { ideal: 1440 } };
+  const video = deviceId ? { ...base, deviceId: { exact: deviceId } } : { ...base, facingMode: { ideal: 'environment' } };
+  cam.stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  const v = $('#camVideo');
+  v.srcObject = cam.stream;
+  await v.play().catch(() => {});
+  try {
+    const todos = await navigator.mediaDevices.enumerateDevices();
+    cam.cameras = todos.filter(d => d.kind === 'videoinput');
+    const atual = cam.stream.getVideoTracks()[0].getSettings().deviceId;
+    cam.idx = cam.cameras.findIndex(c => c.deviceId === atual);
+    // Se mesmo assim abriu a frontal, procura uma traseira pelo nome
+    const s = cam.stream.getVideoTracks()[0].getSettings();
+    if (!deviceId && s.facingMode === 'user') {
+      const tras = cam.cameras.find(c => /back|rear|tras|environment/i.test(c.label));
+      if (tras) return ligarCamera(tras.deviceId);
+    }
+    if (atual) localStorage.setItem('campoSpdaCamera', atual);
+  } catch (e) { /* ignora */ }
+  $('#camTrocar').hidden = cam.cameras.length < 2;
+}
+function abrirCamera(rotulo) {
+  if (!navigator.mediaDevices?.getUserMedia) return escolherArquivo(true);
+  return new Promise(async res => {
+    const el = $('#camera');
+    $('#camRotulo').textContent = rotulo || '';
+    el.hidden = false;
+    let fim = false;
+    const sair = (val) => {
+      if (fim) return; fim = true;
+      pararCamera(); el.hidden = true;
+      $('#camDisparo').onclick = $('#camFechar').onclick = $('#camGaleria').onclick = $('#camTrocar').onclick = null;
+      res(val);
+    };
+    $('#camFechar').onclick = () => sair(null);
+    $('#camGaleria').onclick = async () => { pararCamera(); el.hidden = true; const f = await escolherArquivo(false); sair(f); };
+    $('#camTrocar').onclick = async () => {
+      if (cam.cameras.length < 2) return;
+      const prox = cam.cameras[(cam.idx + 1) % cam.cameras.length];
+      try { await ligarCamera(prox.deviceId); } catch (e) { toast('Não foi possível trocar de câmera'); }
+    };
+    $('#camDisparo').onclick = async () => {
+      const v = $('#camVideo');
+      if (!v.videoWidth) return;
+      const cv = document.createElement('canvas');
+      cv.width = v.videoWidth; cv.height = v.videoHeight;
+      cv.getContext('2d').drawImage(v, 0, 0);
+      const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.92));
+      sair(blob);
+    };
+    try {
+      const salva = localStorage.getItem('campoSpdaCamera');
+      try { await ligarCamera(salva || undefined); }
+      catch (e) { if (salva) { localStorage.removeItem('campoSpdaCamera'); await ligarCamera(); } else throw e; }
+    } catch (e) {
+      // Sem permissão ou sem suporte: usa a câmera do sistema
+      el.hidden = true; fim = true; pararCamera();
+      res(await escolherArquivo(true));
+    }
+  });
+}
+
+/* Visualizar, salvar e compartilhar fotos */
+async function compartilharArquivos(arquivos, titulo) {
+  try {
+    if (navigator.canShare && navigator.canShare({ files: arquivos })) {
+      await navigator.share({ files: arquivos, title: titulo });
+      return true;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') return true;
+  }
+  for (const f of arquivos) baixar(f, f.name);
+  return true;
+}
+function abrirVisor(blob, nome, aoRefazer) {
+  liberarUrlVisor();
+  const u = URL.createObjectURL(blob);
+  abrirVisor._u = u;
+  $('#visorImg').src = u;
+  $('#visor').hidden = false;
+  const fechar = () => { $('#visor').hidden = true; liberarUrlVisor(); };
+  $('#visorFechar').onclick = fechar;
+  $('#visorCompartilhar').onclick = () => compartilharArquivos([new File([blob], nome, { type: 'image/jpeg' })], nome);
+  $('#visorRefazer').hidden = !aoRefazer;
+  $('#visorRefazer').onclick = () => { fechar(); aoRefazer(); };
+}
+function liberarUrlVisor() { if (abrirVisor._u) { URL.revokeObjectURL(abrirVisor._u); abrirVisor._u = null; } }
 async function novaFoto(pontoId, tipo, file) {
   const { blob, w, h } = await comprimirFoto(file);
   const foto = { id: uid(), pontoId, tipo, blob, w, h, tiradaEm: Date.now() };
@@ -279,6 +376,18 @@ function zipLer(buf) {
 }
 
 /* ================= Backup / exportação ================= */
+const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+async function salvarArquivo(blob, nome) {
+  // No iPhone/iPad não existe pasta Downloads automática: abre o menu "Salvar em Arquivos"
+  if (IOS && navigator.canShare) {
+    const f = new File([blob], nome, { type: blob.type || 'application/zip' });
+    if (navigator.canShare({ files: [f] })) {
+      try { await navigator.share({ files: [f], title: nome }); return; }
+      catch (e) { if (e.name === 'AbortError') throw new Error('Backup cancelado — toque de novo e escolha "Salvar em Arquivos"'); }
+    }
+  }
+  baixar(blob, nome);
+}
 function baixar(blob, nome) {
   const a = document.createElement('a');
   const u = URL.createObjectURL(blob);
@@ -334,7 +443,7 @@ async function backupPonto(pontoId) {
   const p = await db.get('pontos', pontoId);
   const insp = await db.get('inspecoes', p.inspId);
   const blob = await montarPacote(insp, [p]);
-  baixar(blob, `SPDA_${slug(insp.contratante)}_${insp.data || 'sem-data'}_ponto-${p.ordem}-${slug(p.nome)}.zip`);
+  await salvarArquivo(blob, `SPDA_${slug(insp.contratante)}_${insp.data || 'sem-data'}_ponto-${p.ordem}-${slug(p.nome)}.zip`);
   p.backupEm = Date.now();
   await db.put('pontos', p);
   if ((insp.atualizadoEm || 0) > (insp.backupEm || 0)) { insp.backupEm = Date.now(); await db.put('inspecoes', insp); }
@@ -343,7 +452,7 @@ async function exportarInspecao(inspId) {
   const insp = await db.get('inspecoes', inspId);
   const pontos = await db.por('pontos', 'inspId', inspId);
   const blob = await montarPacote(insp, pontos);
-  baixar(blob, `SPDA_${slug(insp.contratante)}_${insp.data || 'sem-data'}_completo.zip`);
+  await salvarArquivo(blob, `SPDA_${slug(insp.contratante)}_${insp.data || 'sem-data'}_completo.zip`);
   await marcarBackup(insp, pontos);
 }
 async function importarZip(file) {
@@ -407,6 +516,7 @@ function cabecalho(titulo, sub, voltar) {
   $('#subtitulo').textContent = sub || 'Elétrica Ponte';
   const b = $('#btnVoltar');
   b.hidden = !voltar;
+  document.querySelector('.topbar').classList.toggle('interno', !!voltar);
   b.onclick = () => { location.hash = voltar; };
 }
 function atualizarRede() {
@@ -569,7 +679,7 @@ async function telaInspecao(id) {
     try {
       await salvar.agora();
       await exportarInspecao(id);
-      toast('ZIP salvo em Downloads ✓');
+      toast(IOS ? 'ZIP salvo ✓' : 'ZIP salvo em Downloads ✓');
       telaInspecao(id);
     } catch (e) { toast('Erro ao exportar: ' + e.message, 5000); b.disabled = false; }
     atualizarAviso();
@@ -673,6 +783,9 @@ async function telaPonto(pid) {
       </div>
       <h2>Observações</h2>
       <div class="card"><textarea id="obs" placeholder="Irregularidades, ação recomendada…">${esc(p.obs)}</textarea></div>
+      <div class="acoes">
+        <button class="btn ghost" id="compartilharFotos">↗ Salvar / compartilhar fotos do ponto</button>
+      </div>
       <div class="acoes"><button class="btn block" id="concluir">✓ Concluir ponto (salva backup)</button></div>
       <div class="acoes"><button class="btn ghost" id="excluir" style="color:var(--erro)">Excluir ponto</button></div>
     `;
@@ -688,8 +801,11 @@ async function telaPonto(pid) {
     if ($('#media')) $('#media').textContent = r.valor != null ? `Média: ${fmtNum(r.valor, 3)} mΩ` : '';
   }
 
+  const rotuloDe = (chave) => chave.startsWith('extra:') ? `Foto extra ${+chave.split(':')[1] + 1}`
+    : (FOTOS_ATERRAMENTO.find(([k]) => k === chave)?.[1] || 'Vista geral');
+  const nomeArq = (sufixo) => `${slug(insp?.contratante)}_${String(p.ordem).padStart(2, '0')}-${slug(p.nome)}_${sufixo}.jpg`;
   async function tirar(chave) {
-    const file = await abrirCamera();
+    const file = await abrirCamera(`${p.nome || 'Ponto'} · ${rotuloDe(chave)}`);
     if (!file) return;
     toast('Salvando foto…', 1200);
     try {
@@ -749,8 +865,24 @@ async function telaPonto(pid) {
       }
       await salvarPonto(); render();
     });
+    $$('.foto-slot img').forEach(img => img.onclick = async () => {
+      const chave = img.closest('.foto-slot').dataset.slot;
+      const fid = chave.startsWith('extra:') ? p.extras[+chave.split(':')[1]] : p.fotos?.[chave];
+      const b = await fotoBlob(fid);
+      if (b) abrirVisor(b, nomeArq(slug(rotuloDe(chave))), () => tirar(chave));
+    });
+    $('#compartilharFotos').onclick = async () => {
+      const fotos = (await db.por('fotos', 'pontoId', p.id)).sort((a, b) => a.tiradaEm - b.tiradaEm);
+      if (!fotos.length) return toast('Este ponto ainda não tem fotos');
+      const arquivos = fotos.map((f, i) => {
+        let suf = f.tipo;
+        if (f.tipo === 'medicao') { const k = p.medicoes.findIndex(m => m.fotoId === f.id); suf = `medicao-${String(k + 1).padStart(2, '0')}`; }
+        return new File([f.blob], nomeArq(`${suf}${f.tipo === 'extra' ? '-' + (i + 1) : ''}`), { type: 'image/jpeg' });
+      });
+      await compartilharArquivos(arquivos, p.nome || 'Fotos');
+    };
     if ($('#addExtra')) $('#addExtra').onclick = async () => {
-      const file = await abrirCamera();
+      const file = await abrirCamera(`${p.nome || 'Ponto'} · Foto extra`);
       if (!file) return;
       p.extras = p.extras || [];
       p.extras.push(await novaFoto(p.id, 'extra', file));
@@ -758,7 +890,7 @@ async function telaPonto(pid) {
     };
     if ($('#addMed')) $('#addMed').onclick = async () => {
       await salvar.agora();
-      const file = await abrirCamera();
+      const file = await abrirCamera(`${p.nome || 'Descidas'} · Medição ${p.medicoes.length + 1}`);
       const m = { id: uid(), valor: null, fotoId: null };
       if (file) m.fotoId = await novaFoto(p.id, 'medicao', file);
       p.medicoes.push(m);
@@ -770,12 +902,17 @@ async function telaPonto(pid) {
     };
     $$('[data-fotomed]').forEach(el => el.onclick = async () => {
       const i = +el.dataset.fotomed;
-      const file = await abrirCamera();
-      if (!file) return;
-      const antiga = p.medicoes[i].fotoId;
-      p.medicoes[i].fotoId = await novaFoto(p.id, 'medicao', file);
-      if (antiga) await db.del('fotos', antiga);
-      await salvarPonto(); render();
+      const refazer = async () => {
+        const file = await abrirCamera(`${p.nome || 'Descidas'} · Medição ${i + 1}`);
+        if (!file) return;
+        const antiga = p.medicoes[i].fotoId;
+        p.medicoes[i].fotoId = await novaFoto(p.id, 'medicao', file);
+        if (antiga) await db.del('fotos', antiga);
+        await salvarPonto(); render();
+      };
+      const b = await fotoBlob(p.medicoes[i].fotoId);
+      if (b) abrirVisor(b, nomeArq(`medicao-${String(i + 1).padStart(2, '0')}`), refazer);
+      else refazer();
     });
     $$('[data-delmed]').forEach(el => el.onclick = async () => {
       const i = +el.dataset.delmed;
@@ -802,7 +939,7 @@ async function telaPonto(pid) {
       b.disabled = true; b.textContent = 'Salvando backup…';
       try {
         await backupPonto(p.id);
-        toast('Backup salvo em Downloads ✓');
+        toast(IOS ? 'Backup salvo ✓' : 'Backup salvo em Downloads ✓');
         location.hash = voltar;
       } catch (e) { toast('Erro no backup: ' + e.message, 5000); b.disabled = false; b.textContent = '✓ Concluir ponto (salva backup)'; }
       atualizarAviso();

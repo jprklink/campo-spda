@@ -1,5 +1,5 @@
 /* Service worker: guarda o app no aparelho para funcionar sem internet */
-const CACHE = 'campo-spda-v1.0.1';
+const CACHE = 'campo-spda-v1.1.0';
 const ARQUIVOS = [
   './',
   './index.html',
@@ -8,7 +8,9 @@ const ARQUIVOS = [
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
-  './maskable-512.png'
+  './maskable-512.png',
+  './logo.png',
+  './apple-touch-icon.png'
 ];
 
 self.addEventListener('install', e => {

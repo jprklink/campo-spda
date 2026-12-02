@@ -4,21 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#0f2238">
+<meta name="theme-color" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Campo SPDA">
 <title>Campo SPDA · Elétrica Ponte</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
-<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header class="topbar">
   <button id="btnVoltar" class="icon-btn" aria-label="Voltar" hidden>&#8592;</button>
+  <img src="logo.png" class="logo" id="logo" alt="Elétrica Ponte">
   <div class="brand">
-    <span class="bolt">&#9889;</span>
     <div>
       <div class="brand-title" id="titulo">Campo SPDA</div>
       <div class="brand-sub" id="subtitulo">Elétrica Ponte</div>
@@ -36,6 +36,27 @@
       <button id="modalNao" class="btn ghost">Cancelar</button>
       <button id="modalSim" class="btn danger">Confirmar</button>
     </div>
+  </div>
+</div>
+<div id="camera" class="camera" hidden>
+  <video id="camVideo" playsinline muted autoplay></video>
+  <div class="cam-topo">
+    <button id="camFechar" class="cam-btn" aria-label="Fechar">&#10005;</button>
+    <span id="camRotulo"></span>
+    <button id="camTrocar" class="cam-btn" aria-label="Trocar câmera">&#8635;</button>
+  </div>
+  <div class="cam-base">
+    <button id="camGaleria" class="cam-btn txt">Galeria</button>
+    <button id="camDisparo" class="cam-disparo" aria-label="Tirar foto"></button>
+    <span style="width:84px"></span>
+  </div>
+</div>
+<div id="visor" class="visor" hidden>
+  <img id="visorImg" alt="">
+  <div class="visor-acoes">
+    <button id="visorCompartilhar" class="btn amarelo">&#8599; Salvar / compartilhar</button>
+    <button id="visorRefazer" class="btn ghost">Refazer</button>
+    <button id="visorFechar" class="btn ghost">Fechar</button>
   </div>
 </div>
 <div id="toast" class="toast" hidden></div>
